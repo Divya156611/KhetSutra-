@@ -6,15 +6,71 @@ import { diagnoseCrop } from '../../lib/api';
 import { CropDoctorDiagnosis } from '../../types';
 import {
   Stethoscope,
-  Upload,
   Camera,
   AlertTriangle,
-  CheckCircle2,
+  AlertCircle,
   ShieldCheck,
-  Info,
   RefreshCw,
-  Sparkles
+  Sparkles,
+  Volume2,
+  X
 } from 'lucide-react';
+
+const CROPS = [
+  { value: 'wheat', label: 'गेहूँ (Wheat)' },
+  { value: 'mustard', label: 'सरसों (Mustard)' },
+  { value: 'potato', label: 'आलू (Potato)' },
+  { value: 'tomato', label: 'टमाटर (Tomato)' },
+  { value: 'rice', label: 'धान (Rice)' },
+  { value: 'cotton', label: 'कपास (Cotton)' },
+  { value: 'maize', label: 'मक्का (Maize)' },
+  { value: 'onion', label: 'प्याज (Onion)' },
+  { value: 'chickpea', label: 'चना (Chickpea)' },
+  { value: 'sugarcane', label: 'गन्ना (Sugarcane)' },
+];
+
+const SYMPTOM_CHIPS = [
+  { hi: 'पीली धारियां / पाउडर', en: 'Yellow stripes / powder' },
+  { hi: 'भूरे-काले धब्बे', en: 'Brown/black leaf spots' },
+  { hi: 'पत्तियां मुड़ना', en: 'Leaf curling' },
+  { hi: 'सफेद चूर्ण / फफूंद', en: 'White powdery patches' },
+  { hi: 'माहू / सफेद मक्खी / इल्ली', en: 'Aphids / whitefly / worms' },
+  { hi: 'पौधा मुरझाना / सूखना', en: 'Wilting / drying leaves' },
+];
+
+function compressImageToDataUrl(file: File, maxDim = 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file'));
+    reader.onload = () => {
+      const rawUrl = reader.result as string;
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width <= maxDim && height <= maxDim) {
+          resolve(rawUrl);
+          return;
+        }
+        const scale = maxDim / Math.max(width, height);
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function CropDoctorPage() {
   const { language } = useApp();
@@ -23,30 +79,76 @@ export default function CropDoctorPage() {
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [diagnosis, setDiagnosis] = useState<CropDoctorDiagnosis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const isHindi = language === 'hi';
 
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setPreviewImage(reader.result as string);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setErrorMsg('');
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      setPreviewImage(compressed);
+    } catch {
+      setErrorMsg(
+        isHindi
+          ? 'फोटो पढ़ने में समस्या आई। कृपया दूसरी JPG/PNG फोटो चुनें।'
+          : 'Could not read image file. Please select a valid JPG or PNG photo.'
+      );
     }
   };
 
+  const addSymptomChip = (text: string) => {
+    setSymptomHint((prev) => {
+      const current = prev.trim();
+      if (!current) return text;
+      if (current.toLowerCase().includes(text.toLowerCase())) return current;
+      return `${current}, ${text}`;
+    });
+  };
+
+  const speakReport = (res: CropDoctorDiagnosis) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const issue = isHindi ? res.detected_issue_hi : res.detected_issue_en;
+    const steps = isHindi ? res.preventive_measures_hi : res.preventive_measures_en;
+    const text = isHindi
+      ? `${res.crop} की जांच रिपोर्ट। संभावित समस्या: ${issue}। उपचार: ${steps}`
+      : `${res.crop} diagnosis report. Detected issue: ${issue}. Recommended steps: ${steps}`;
+    const utterance = new SpeechSynthesisUtterance(text.replace(/[*#_~`]/g, ''));
+    utterance.lang = isHindi ? 'hi-IN' : 'en-IN';
+    utterance.rate = 0.95;
+    window.speechSynthesis.speak(utterance);
+  };
+
   const runDiagnosis = async () => {
+    setErrorMsg('');
     try {
       setAnalyzing(true);
-      const res = await diagnoseCrop(selectedCrop, symptomHint, previewImage || undefined);
+      const res = await diagnoseCrop(
+        selectedCrop,
+        symptomHint.trim() || undefined,
+        previewImage || undefined
+      );
       setDiagnosis(res);
-    } catch (err) {
-      alert('Error running crop diagnosis');
+    } catch (err: any) {
+      setErrorMsg(
+        err?.message ||
+          (isHindi
+            ? 'रोग निदान करने में समस्या आई। कृपया पुनः प्रयास करें।'
+            : 'Error running crop diagnosis. Please try again.')
+      );
     } finally {
       setAnalyzing(false);
     }
+  };
+
+  const getSeverityBadgeStyle = (severity: CropDoctorDiagnosis['severity']) => {
+    if (severity === 'Critical') return 'bg-red-100 text-red-800 border border-red-200';
+    if (severity === 'High') return 'bg-orange-100 text-orange-800 border border-orange-200';
+    if (severity === 'Moderate') return 'bg-amber-100 text-amber-800 border border-amber-200';
+    return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
   };
 
   return (
@@ -59,10 +161,17 @@ export default function CropDoctorPage() {
         </h1>
         <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
           {isHindi
-            ? 'फसल की पत्ती या पौधे की तस्वीर अपलोड करें। एआई कीट व रोग की पहचान कर सुरक्षित उपचार सुझाएगा।'
-            : 'Upload a leaf or affected crop photo. Visual AI identifies pathology and verified ICAR remedies.'}
+            ? 'फसल चुनें, लक्षण बताएं या पत्ती की तस्वीर अपलोड करें। एआई रोग व कीट की पहचान कर सुरक्षित उपचार सुझाएगा।'
+            : 'Select your crop, describe symptoms, or upload a photo. AI identifies pathology and verified ICAR remedies.'}
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-2 text-red-700 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
 
       {/* Upload and Crop Selector Grid */}
       <div className="grid md:grid-cols-2 gap-6">
@@ -75,35 +184,65 @@ export default function CropDoctorPage() {
             <select
               value={selectedCrop}
               onChange={(e) => setSelectedCrop(e.target.value)}
-              className="w-full text-xs p-3 rounded-xl border border-slate-300 focus:border-forest focus:outline-hidden capitalize font-semibold"
+              className="w-full text-xs p-3 rounded-xl border border-slate-300 focus:border-forest focus:outline-hidden capitalize font-semibold bg-white"
             >
-              <option value="wheat">गेहूँ (Wheat)</option>
-              <option value="mustard">सरसों (Mustard)</option>
-              <option value="potato">आलू (Potato)</option>
-              <option value="tomato">टमाटर (Tomato)</option>
-              <option value="rice">धान (Rice)</option>
-              <option value="cotton">कपास (Cotton)</option>
+              {CROPS.map((crop) => (
+                <option key={crop.value} value={crop.value}>
+                  {crop.label}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              {isHindi ? '2. लक्षण विवरण (वैकल्पिक)' : '2. Describe Symptoms (Optional)'}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-700">
+              {isHindi ? '2. लक्षण विवरण (या नीचे से चुनें)' : '2. Describe Symptoms (or tap below)'}
             </label>
             <input
               type="text"
-              placeholder={isHindi ? "उदा. पत्तियों पर पीली धारियां दिख रही हैं..." : "e.g. Yellow stripes on leaves..."}
+              placeholder={
+                isHindi
+                  ? 'उदा. पत्तियों पर पीली धारियां या भूरे धब्बे दिख रहे हैं...'
+                  : 'e.g. Yellow stripes, brown spots, aphids, or leaf curling...'
+              }
               value={symptomHint}
               onChange={(e) => setSymptomHint(e.target.value)}
               className="w-full text-xs p-3 rounded-xl border border-slate-300 focus:border-forest focus:outline-hidden"
             />
+            <div className="flex flex-wrap gap-1.5">
+              {SYMPTOM_CHIPS.map((chip, idx) => {
+                const label = isHindi ? chip.hi : chip.en;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => addSymptomChip(label)}
+                    className="text-[11px] px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-forest border border-slate-200 hover:border-emerald-300 transition-colors cursor-pointer"
+                  >
+                    + {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Photo Upload Box */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              {isHindi ? '3. पौधे या पत्ती की फोटो लें' : '3. Capture or Upload Crop Photo'}
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-bold text-slate-700">
+                {isHindi ? '3. पौधे या पत्ती की फोटो लें' : '3. Capture or Upload Crop Photo'}
+              </label>
+              {previewImage && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="text-[11px] text-red-600 hover:underline flex items-center gap-0.5 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  <span>{isHindi ? 'फोटो हटाएं' : 'Remove'}</span>
+                </button>
+              )}
+            </div>
 
             <label className="border-2 border-dashed border-slate-300 hover:border-forest rounded-2xl p-6 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-emerald-50/50 transition-all text-center">
               <input
@@ -141,9 +280,10 @@ export default function CropDoctorPage() {
           </div>
 
           <button
+            type="button"
             onClick={runDiagnosis}
             disabled={analyzing}
-            className="w-full py-3 rounded-xl bg-forest hover:bg-forest-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-50"
+            className="w-full py-3 rounded-xl bg-forest hover:bg-forest-800 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-50 cursor-pointer"
           >
             {analyzing ? (
               <>
@@ -167,15 +307,23 @@ export default function CropDoctorPage() {
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
                   {isHindi ? 'निदान रिपोर्ट' : 'Diagnosis Report'}
                 </span>
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-bold ${
-                    diagnosis.severity === 'Critical'
-                      ? 'bg-red-100 text-red-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {diagnosis.severity} Risk
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => speakReport(diagnosis)}
+                    className="px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-forest text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>{isHindi ? 'सुनें' : 'Listen'}</span>
+                  </button>
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-bold ${getSeverityBadgeStyle(
+                      diagnosis.severity
+                    )}`}
+                  >
+                    {diagnosis.severity} {diagnosis.severity === 'Safe' ? 'Status' : 'Risk'}
+                  </span>
+                </div>
               </div>
 
               <div>
@@ -237,8 +385,8 @@ export default function CropDoctorPage() {
               </span>
               <span className="text-[11px] text-slate-400 mt-1 max-w-xs">
                 {isHindi
-                  ? 'बाईं ओर फसल चुनकर "रोग निदान शुरू करें" पर क्लिक करें।'
-                  : 'Select your crop on the left and click Diagnose to receive pathology analysis.'}
+                  ? 'बाईं ओर फसल चुनकर लक्षण लिखें या फोटो डालें और "रोग निदान शुरू करें" पर क्लिक करें।'
+                  : 'Select your crop, add symptoms or a photo on the left, and click Diagnose to receive pathology analysis.'}
               </span>
             </div>
           )}

@@ -18,6 +18,19 @@ import {
   CheckCircle2
 } from 'lucide-react';
 
+function renderFormattedText(content: string) {
+  return content.split(/(\*\*[^*]+\*\*)/g).map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 export default function AICopilotPage() {
   const { language, profile } = useApp();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -85,6 +98,7 @@ export default function AICopilotPage() {
         role: 'assistant',
         content: res.answer,
         voice_text: res.voice_text,
+        language: res.language,
         confidence: res.confidence,
         why_reason: res.why_this_advice,
         tools_used: res.tools_used
@@ -93,7 +107,7 @@ export default function AICopilotPage() {
 
       // Speak response in voice mode if enabled
       if ('speechSynthesis' in window && res.voice_text) {
-        speakText(res.voice_text);
+        speakText(res.voice_text, res.language);
       }
     } catch (err) {
       setMessages((prev) => [
@@ -110,12 +124,13 @@ export default function AICopilotPage() {
     }
   };
 
-  const speakText = (text: string) => {
+  const speakText = (text: string, msgLang?: string) => {
     if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
     const cleanText = text.replace(/[*#_~`]/g, '');
     const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = isHindi ? 'hi-IN' : 'en-IN';
+    const useHindi = msgLang ? msgLang === 'hi' : isHindi;
+    utterance.lang = useHindi ? 'hi-IN' : 'en-IN';
     utterance.rate = 0.95;
     window.speechSynthesis.speak(utterance);
   };
@@ -220,8 +235,8 @@ export default function AICopilotPage() {
                   : 'bg-white border border-emerald-100 text-slate-900 rounded-tl-xs'
                   }`}
               >
-                <div className="whitespace-pre-line font-medium text-[13px] text-slate-800">
-                  {m.content}
+                <div className={`whitespace-pre-line font-medium text-[13px] ${isUser ? 'text-white' : 'text-slate-800'}`}>
+                  {renderFormattedText(m.content)}
                 </div>
 
                 {!isUser && (m.why_reason || m.voice_text) && (
@@ -246,8 +261,8 @@ export default function AICopilotPage() {
 
                       {m.voice_text && (
                         <button
-                          onClick={() => speakText(m.voice_text || m.content)}
-                          className="flex items-center gap-1.5 text-forest hover:text-forest-800 font-semibold px-2.5 py-1 rounded-lg hover:bg-emerald-50 transition-colors"
+                          onClick={() => speakText(m.voice_text || m.content, m.language)}
+                          className="flex items-center gap-1.5 text-forest hover:text-forest-800 font-semibold px-2.5 py-1 rounded-lg hover:bg-emerald-50 transition-colors cursor-pointer"
                         >
                           <Volume2 className="w-4 h-4" />
                           <span>{isHindi ? 'सुनें (आवाज)' : 'Listen (Voice)'}</span>

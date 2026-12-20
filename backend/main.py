@@ -277,7 +277,14 @@ app.add_middleware(
 
 @app.middleware("http")
 async def csrf_protection(request: Request, call_next):
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.cookies.get("khetsutra_token"):
+    csrf_exempt_paths = {"/api/auth/login", "/api/auth/register", "/api/auth/forgot-password"}
+    has_bearer = (request.headers.get("Authorization") or "").startswith("Bearer ")
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and request.url.path not in csrf_exempt_paths
+        and request.cookies.get("khetsutra_token")
+        and not has_bearer
+    ):
         cookie_token = request.cookies.get("kisanmitra_csrf")
         header_token = request.headers.get("X-CSRF-Token")
         if not cookie_token or not header_token or cookie_token != header_token:
@@ -336,12 +343,20 @@ def get_active_profile(db: Session, current_user: Optional[User] = None) -> Farm
 @app.post("/api/auth/register", response_model=TokenResponse)
 def register_user(req: UserRegisterRequest, response: Response, request: Request, db: Session = Depends(get_db)):
     check_auth_rate_limit(request)
+    clean_mobile = req.mobile.strip() if req.mobile and req.mobile.strip() else None
+    clean_email = req.email.strip().lower() if req.email and req.email.strip() else None
+    if not clean_mobile and not clean_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a mobile number or email address."
+        )
+
     # Check if mobile or email exists
     existing = None
-    if req.mobile:
-        existing = db.query(User).filter((User.mobile == req.mobile) | (User.mobile_number == req.mobile)).first()
-    if not existing and req.email:
-        existing = db.query(User).filter(User.email == req.email).first()
+    if clean_mobile:
+        existing = db.query(User).filter((User.mobile == clean_mobile) | (User.mobile_number == clean_mobile)).first()
+    if not existing and clean_email:
+        existing = db.query(User).filter(User.email == clean_email).first()
 
     if existing:
         raise HTTPException(
@@ -351,10 +366,10 @@ def register_user(req: UserRegisterRequest, response: Response, request: Request
 
     pwd_hash = AuthService.hash_password(req.password)
     user = User(
-        full_name=req.full_name,
-        email=req.email,
-        mobile=req.mobile,
-        mobile_number=req.mobile,
+        full_name=req.full_name.strip(),
+        email=clean_email,
+        mobile=clean_mobile,
+        mobile_number=clean_mobile,
         password_hash=pwd_hash,
         is_active=True
     )
@@ -364,13 +379,13 @@ def register_user(req: UserRegisterRequest, response: Response, request: Request
 
     profile = FarmerProfile(
         user_id=user.id,
-        full_name=req.full_name,
-        mobile=req.mobile or "9876543210",
+        full_name=req.full_name.strip(),
+        mobile=clean_mobile or "9876543210",
         language=req.language if req.language in ["hi", "en"] else "hi",
-        state=req.state or "Haryana",
-        district=req.district or "Faridabad",
-        village=req.village or "तिगांव (Tigaon)",
-        is_onboarded=False
+        state=(req.state or "Haryana").strip(),
+        district=(req.district or "Faridabad").strip(),
+        village=(req.village or "तिगांव (Tigaon)").strip(),
+        is_onboarded=True
     )
     db.add(profile)
     db.commit()
@@ -387,13 +402,15 @@ def register_user(req: UserRegisterRequest, response: Response, request: Request
 
     # Set secure HttpOnly cookie
     max_age_sec = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    is_prod = settings.ENVIRONMENT.lower() == "production"
     response.set_cookie(
         key="khetsutra_token",
         value=access_token,
         httponly=True,
         max_age=max_age_sec,
+        path="/",
         samesite="lax",
-        secure=settings.ENVIRONMENT.lower() == "production"
+        secure=is_prod
     )
     csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
@@ -401,12 +418,13 @@ def register_user(req: UserRegisterRequest, response: Response, request: Request
         value=csrf_token,
         httponly=False,
         max_age=max_age_sec,
+        path="/",
         samesite="lax",
-        secure=settings.ENVIRONMENT.lower() == "production"
+        secure=is_prod
     )
 
     return TokenResponse(
-        access_token=None,
+        access_token=access_token,
         token_type="bearer",
         user_id=user.id,
         full_name=profile.full_name,
@@ -431,7 +449,7 @@ def login_user(req: UserLoginRequest, response: Response, request: Request, db: 
     user = db.query(User).filter(
         (User.mobile == ident) | 
         (User.mobile_number == ident) | 
-        (User.email == ident)
+        (User.email == ident.lower())
     ).first()
 
     if not user:
@@ -473,13 +491,15 @@ def login_user(req: UserLoginRequest, response: Response, request: Request, db: 
 
     # Set secure HttpOnly cookie
     max_age_sec = int(expires_delta.total_seconds())
+    is_prod = settings.ENVIRONMENT.lower() == "production"
     response.set_cookie(
         key="khetsutra_token",
         value=access_token,
         httponly=True,
         max_age=max_age_sec,
+        path="/",
         samesite="lax",
-        secure=settings.ENVIRONMENT.lower() == "production"
+        secure=is_prod
     )
     csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
@@ -487,12 +507,13 @@ def login_user(req: UserLoginRequest, response: Response, request: Request, db: 
         value=csrf_token,
         httponly=False,
         max_age=max_age_sec,
+        path="/",
         samesite="lax",
-        secure=settings.ENVIRONMENT.lower() == "production"
+        secure=is_prod
     )
 
     return TokenResponse(
-        access_token=None,
+        access_token=access_token,
         token_type="bearer",
         user_id=user.id,
         full_name=profile.full_name,
@@ -505,8 +526,8 @@ def login_user(req: UserLoginRequest, response: Response, request: Request, db: 
 
 @app.post("/api/auth/logout")
 def logout_user(response: Response):
-    response.delete_cookie("khetsutra_token")
-    response.delete_cookie("kisanmitra_csrf")
+    response.delete_cookie("khetsutra_token", path="/")
+    response.delete_cookie("kisanmitra_csrf", path="/")
     return {"status": "success", "message": "Logged out successfully."}
 
 @app.get("/api/auth/me", response_model=UserMeResponse)
@@ -551,13 +572,15 @@ def refresh_token(response: Response, current_user: User = Depends(get_current_u
     }
     new_token = AuthService.create_access_token(token_payload)
     max_age_sec = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    is_prod = settings.ENVIRONMENT.lower() == "production"
     response.set_cookie(
         key="khetsutra_token",
         value=new_token,
         httponly=True,
         max_age=max_age_sec,
+        path="/",
         samesite="lax",
-        secure=settings.ENVIRONMENT.lower() == "production"
+        secure=is_prod
     )
     csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
@@ -565,11 +588,12 @@ def refresh_token(response: Response, current_user: User = Depends(get_current_u
         value=csrf_token,
         httponly=False,
         max_age=max_age_sec,
+        path="/",
         samesite="lax",
-        secure=settings.ENVIRONMENT.lower() == "production"
+        secure=is_prod
     )
     return TokenResponse(
-        access_token=None,
+        access_token=new_token,
         token_type="bearer",
         user_id=current_user.id,
         full_name=profile.full_name if profile else (current_user.full_name or "किसान मित्र"),
@@ -796,10 +820,14 @@ async def get_daily_briefing(current_user: User = Depends(get_current_user), db:
     return briefing
 
 @app.get("/api/risk-score", response_model=RiskScoreResponse)
-async def get_risk_score(field_id: Optional[int] = None, db: Session = Depends(get_db)):
-    profile = get_active_profile(db)
+async def get_risk_score(
+    field_id: Optional[int] = None,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db)
+):
+    profile = get_active_profile(db, current_user)
     if field_id:
-        f = db.query(Field).filter(Field.id == field_id).first()
+        f = db.query(Field).filter(Field.id == field_id, Field.farmer_id == profile.id).first()
     else:
         f = db.query(Field).filter(Field.farmer_id == profile.id).first()
 
@@ -894,9 +922,67 @@ async def get_risk_score(field_id: Optional[int] = None, db: Session = Depends(g
 # ----------------- 5. AI Crop Doctor Endpoints -----------------
 
 @app.post("/api/crop-doctor/diagnose", response_model=CropDoctorResponse)
-def diagnose_crop_issue(req: CropDoctorRequest):
-    res = CropDoctorService.diagnose_image(crop_name=req.crop_name, symptom_hint=req.symptom_hint)
+async def diagnose_crop_issue(
+    req: CropDoctorRequest,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db)
+):
+    res = await CropDoctorService.diagnose_image(
+        crop_name=req.crop_name,
+        symptom_hint=req.symptom_hint,
+        image_base64=req.image_base64
+    )
+    if current_user:
+        try:
+            profile = get_active_profile(db, current_user)
+            obs = CropHealthObservation(
+                farmer_id=profile.id,
+                crop_name=res["crop"],
+                detected_issue_en=res["detected_issue_en"],
+                detected_issue_hi=res["detected_issue_hi"],
+                symptoms_en=res["symptoms_en"],
+                symptoms_hi=res["symptoms_hi"],
+                confidence=res["confidence"],
+                preventive_measures_en=res["preventive_measures_en"],
+                preventive_measures_hi=res["preventive_measures_hi"],
+                expert_advice_needed=res["expert_advice_needed"]
+            )
+            db.add(obs)
+            db.commit()
+        except Exception:
+            db.rollback()
     return CropDoctorResponse(**res)
+
+@app.get("/api/crop-doctor/history")
+def get_crop_doctor_history(
+    limit: int = 10,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    profile = get_active_profile(db, current_user)
+    rows = (
+        db.query(CropHealthObservation)
+        .filter(CropHealthObservation.farmer_id == profile.id)
+        .order_by(CropHealthObservation.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "crop": r.crop_name,
+            "detected_issue_en": r.detected_issue_en,
+            "detected_issue_hi": r.detected_issue_hi,
+            "symptoms_en": r.symptoms_en,
+            "symptoms_hi": r.symptoms_hi,
+            "confidence": r.confidence,
+            "preventive_measures_en": r.preventive_measures_en,
+            "preventive_measures_hi": r.preventive_measures_hi,
+            "expert_advice_needed": r.expert_advice_needed,
+            "created_at": r.created_at
+        }
+        for r in rows
+    ]
 
 @app.get("/api/crop-doctor/diseases")
 def list_known_diseases():
@@ -905,8 +991,12 @@ def list_known_diseases():
 # ----------------- 6. Smart Irrigation Planner -----------------
 
 @app.get("/api/irrigation/planner")
-async def get_irrigation_plan(user_id: Optional[int] = None, db: Session = Depends(get_db)):
-    profile = get_active_profile(db, user_id)
+async def get_irrigation_plan(
+    user_id: Optional[int] = None,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db)
+):
+    profile = get_active_profile(db, current_user)
     fields = db.query(Field).filter(Field.farmer_id == profile.id).all()
     loc = f"{profile.village}, {profile.district}"
     weather = await WeatherService.get_forecast(loc, days=7)
@@ -1293,6 +1383,7 @@ async def chat_endpoint(
     profile_dict = {
         "name": profile.full_name,
         "full_name": profile.full_name,
+        "state": profile.state,
         "village": profile.village,
         "district": profile.district,
         "village_or_district": f"{profile.village}, {profile.district}",
@@ -1300,7 +1391,18 @@ async def chat_endpoint(
         "sowing_date": primary_field.sowing_date if primary_field else (datetime.now() - timedelta(days=32)).strftime("%Y-%m-%d"),
         "soil_type": primary_field.soil_type if primary_field else profile.primary_soil_type,
         "irrigation_method": primary_field.irrigation_method if primary_field else profile.primary_irrigation_method,
-        "language": profile.language
+        "language": profile.language,
+        "fields": [
+            {
+                "field_name": f.field_name,
+                "crop_name": f.crop_name,
+                "area": f.area,
+                "sowing_date": f.sowing_date,
+                "soil_type": f.soil_type,
+                "irrigation_method": f.irrigation_method,
+            }
+            for f in fields
+        ],
     }
 
     result = await agent.run(

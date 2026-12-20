@@ -132,7 +132,7 @@ export interface CropDoctorDiagnosis {
   detected_issue_hi: string;
   symptoms_en: string;
   symptoms_hi: string;
-  severity: 'Safe' | 'High' | 'Critical';
+  severity: 'Safe' | 'Moderate' | 'High' | 'Critical';
   confidence: string;
   preventive_measures_en: string;
   preventive_measures_hi: string;

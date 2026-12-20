@@ -91,16 +91,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setLanguageState(savedLang);
     }
 
-    // 2. Cookie session is the source of truth
+    // 2. Cookie / Bearer session is the source of truth
     fetchCurrentUser()
       .then((userData) => {
         setUser(userData);
-        if (userData.profile) setProfile(userData.profile);
+        if (userData.profile) {
+          setProfile(userData.profile);
+        } else {
+          refreshProfile();
+        }
       })
       .catch(() => setUser(null))
       .finally(() => setIsLoadingAuth(false));
-
-    refreshProfile();
   }, []);
 
   // Route Protection & Redirection
@@ -110,9 +112,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const isPublic = PUBLIC_ROUTES.some((route) => pathname?.startsWith(route));
 
     if (!isAuthenticated && !isPublic && pathname !== '/') {
-      router.push('/login');
+      router.replace('/login');
     } else if (isAuthenticated && isPublic) {
-      router.push('/dashboard');
+      router.replace('/dashboard');
     }
   }, [isAuthenticated, isLoadingAuth, pathname, router]);
 
@@ -139,10 +141,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       id: res.user_id,
       full_name: res.full_name,
       mobile: res.mobile,
+      email: res.email,
       language: res.language
     });
     await refreshProfile();
-    router.push('/dashboard');
+    router.replace('/dashboard');
+    router.refresh();
   };
 
   const signup = async (payload: {
@@ -160,16 +164,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       id: res.user_id,
       full_name: res.full_name,
       mobile: res.mobile,
+      email: res.email,
       language: res.language
     });
+    setProfile({
+      id: res.user_id,
+      user_id: res.user_id,
+      full_name: res.full_name,
+      mobile: res.mobile || payload.mobile || '',
+      language: res.language || payload.language || 'hi',
+      state: payload.state || 'Haryana',
+      district: payload.district || 'Faridabad',
+      village: payload.village || 'Tigaon',
+      pincode: '121101',
+      total_landholding: 5.0,
+      land_unit: 'Acres',
+      number_of_fields: 0,
+      primary_soil_type: 'loamy',
+      primary_irrigation_method: 'canal',
+      is_onboarded: true
+    });
     await refreshProfile();
-    router.push('/dashboard');
+    router.replace('/dashboard');
+    router.refresh();
   };
 
   const logout = async () => {
     await logoutUser();
     setUser(null);
-    router.push('/login');
+    setProfile(null);
+    router.replace('/login');
+    router.refresh();
   };
 
   const t = (key: string): string => {

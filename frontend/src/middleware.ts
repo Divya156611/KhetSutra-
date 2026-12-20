@@ -4,7 +4,10 @@ const publicRoutes = ['/login', '/signup', '/forgot-password', '/auth/login', '/
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const authenticated = Boolean(request.cookies.get('khetsutra_token')?.value);
+  const authenticated = Boolean(
+    request.cookies.get('khetsutra_token')?.value ||
+    request.cookies.get('khetsutra_session')?.value
+  );
   const isPublic = publicRoutes.includes(pathname);
 
   if (!authenticated && !isPublic && pathname !== '/') {
